@@ -1,0 +1,139 @@
+---
+# ── Namespace ──────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sop-app
+
+---
+# ── Ollama Deployment ──────────────────────────────────────
+# Runs the AI model runtime — serves llama3.2:1b and nomic-embed-text
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: sop-app
+  labels:
+    app: ollama
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+    spec:
+      containers:
+      - name: ollama
+        image: ollama/ollama:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 11434
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "500m"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"
+        volumeMounts:
+        - name: ollama-storage
+          mountPath: /root/.ollama
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 11434
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          failureThreshold: 5
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 11434
+          initialDelaySeconds: 60
+          periodSeconds: 20
+          failureThreshold: 3
+      volumes:
+      - name: ollama-storage
+        hostPath:
+          path: /tmp/ollama-data
+          type: DirectoryOrCreate
+
+---
+# ── SOP Assistant Deployment ───────────────────────────────
+# Runs the Chainlit chatbot application
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sop-assistant
+  namespace: sop-app
+  labels:
+    app: sop-assistant
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sop-assistant
+  template:
+    metadata:
+      labels:
+        app: sop-assistant
+    spec:
+      # Wait for Ollama to be ready before starting the app
+      initContainers:
+      - name: wait-for-ollama
+        image: busybox:latest
+        command:
+        - sh
+        - -c
+        - |
+          echo "Waiting for Ollama to be ready..."
+          until wget -qO- http://ollama-service:11434 > /dev/null 2>&1; do
+            echo "Ollama not ready — retrying in 5 seconds..."
+            sleep 5
+          done
+          echo "Ollama is ready — starting SOP assistant"
+      containers:
+      - name: sop-assistant-container
+        image: gagandeep2001/sop-assistant:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8000
+        env:
+        # These env vars tell app.py and ingest.py where Ollama is
+        - name: OLLAMA_HOST
+          value: "http://ollama-service:11434"
+        - name: OLLAMA_BASE_URL
+          value: "http://ollama-service:11434"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        volumeMounts:
+        # SOPs mounted from worker node — add PDFs to /tmp/sop-docs on VM
+        - name: sop-storage
+          mountPath: /app/sop_docs
+        # chroma_db persisted on worker node — survives pod restarts
+        - name: chroma-storage
+          mountPath: /app/chroma_db
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 8000
+          initialDelaySeconds: 20
+          periodSeconds: 10
+          failureThreshold: 5
+      volumes:
+      - name: sop-storage
+        hostPath:
+          path: /tmp/sop-docs
+          type: DirectoryOrCreate
+      - name: chroma-storage
+        hostPath:
+          path: /tmp/chroma-data
+          type: DirectoryOrCreate

@@ -1,0 +1,48 @@
+version: '3.9'
+
+# ── Local development docker-compose ──────────────────────
+# Use this on your Windows laptop for testing
+# Run: docker compose up -d
+# Access: http://localhost:8000
+
+services:
+
+  # ── Ollama — local AI model runtime ─────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ── SOP Assistant — Chainlit chatbot ────────────────────
+  sop-assistant:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sop-assistant
+    ports:
+      - "8000:8000"
+    environment:
+      # Points to ollama service name in Docker network
+      - OLLAMA_HOST=http://ollama:11434
+    volumes:
+      # Mount SOPs from host — add PDFs to ./sop_docs on your machine
+      - ./sop_docs:/app/sop_docs
+      # Persist chroma_db so ingestion survives container restarts
+      - chroma_data:/app/chroma_db
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  ollama_data:
+  chroma_data:

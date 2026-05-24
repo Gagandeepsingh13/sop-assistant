@@ -1,0 +1,9 @@
+chainlit
+langchain-core
+langchain-ollama
+langchain-chroma
+langchain-community
+langchain-text-splitters
+chromadb
+pypdf
+pydantic

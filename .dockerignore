@@ -1,0 +1,12 @@
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.env
+chroma_db/
+.git/
+.gitignore
+*.md
+!chainlit.md
+sop_docs/
+*.tar

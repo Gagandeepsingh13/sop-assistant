@@ -1,0 +1,270 @@
+# SOP Assistant — Complete Step by Step Guide
+# From your Windows laptop to Kubernetes cluster
+
+================================================================
+WHAT CHANGED AND WHY
+================================================================
+
+PROBLEM:  app.py and ingest.py had "http://localhost:11434" hardcoded.
+          In Kubernetes, localhost means the pod itself — not Ollama.
+
+FIX:      Both files now read OLLAMA_HOST from environment variable.
+          Locally:     defaults to http://localhost:11434 (works as before)
+          Kubernetes:  reads OLLAMA_HOST=http://ollama-service:11434
+
+PROBLEM:  SOPs were baked into the Docker image.
+          Every pod restart re-loaded all 362 pages.
+
+FIX:      Dockerfile no longer copies sop_docs into the image.
+          SOPs are mounted from the worker node at /tmp/sop-docs.
+
+PROBLEM:  chroma_db was lost on every pod restart.
+
+FIX:      chroma_db is now mounted from worker node at /tmp/chroma-data.
+          Survives pod restarts permanently.
+
+PROBLEM:  Image was built only for ARM64 (Mac M series).
+          Cluster runs on AMD64 (Linux VM).
+
+FIX:      Build with docker buildx for both platforms.
+
+
+================================================================
+STEP 1 — UPDATE YOUR LOCAL PROJECT FILES
+================================================================
+
+Replace these files in your project on your Windows laptop:
+
+  app.py              <- copy from this package
+  ingest.py           <- copy from this package
+  Dockerfile          <- copy from this package
+  docker-compose.yml  <- copy from this package
+  requirements.txt    <- copy from this package
+  sop-deployment.yml  <- copy from this package
+  sop-service.yml     <- copy from this package
+  .dockerignore       <- copy from this package
+
+Do NOT change:
+  chainlit.md
+  .chainlit/ folder
+
+
+================================================================
+STEP 2 — SET UP DOCKER BUILDX ON YOUR WINDOWS LAPTOP
+================================================================
+
+Open PowerShell and run:
+
+  docker buildx create --name multibuilder --use
+  docker buildx inspect --bootstrap
+
+You should see:
+  Name:   multibuilder
+  Status: running
+  Platforms: linux/amd64, linux/arm64
+
+This only needs to be done once ever.
+
+
+================================================================
+STEP 3 — BUILD MULTI-PLATFORM IMAGE AND PUSH TO DOCKER HUB
+================================================================
+
+Navigate to your project folder in PowerShell:
+
+  cd C:\Users\Gagandeep Singh\OneDrive\Desktop\sop-assistant
+
+Login to Docker Hub:
+
+  docker login
+
+Build for both AMD64 (your cluster) and ARM64 (your Mac):
+
+  docker buildx build `
+    --platform linux/amd64,linux/arm64 `
+    -t gagandeep2001/sop-assistant:latest `
+    --push `
+    .
+
+Wait for it to finish. This uploads to Docker Hub automatically.
+
+Verify on Docker Hub:
+  https://hub.docker.com/r/gagandeep2001/sop-assistant
+
+
+================================================================
+STEP 4 — PREPARE THE WORKER NODE (SSH into worker)
+================================================================
+
+SSH into your worker node:
+
+  ssh cloudubuntu2admin@10.15.10.154
+
+Create the folders that will be mounted into pods:
+
+  mkdir -p /tmp/sop-docs
+  mkdir -p /tmp/chroma-data
+  mkdir -p /tmp/ollama-data
+
+Copy your SOP PDFs to the worker node:
+
+  # From your Windows laptop using SCP:
+  scp "C:\path\to\your\sop.pdf" cloudubuntu2admin@10.15.10.154:/tmp/sop-docs/
+
+  # Or from inside the worker node using wget if file is online:
+  wget -O /tmp/sop-docs/your-sop.pdf "http://your-link"
+
+
+================================================================
+STEP 5 — DEPLOY TO KUBERNETES
+================================================================
+
+SSH into worker node and run:
+
+  # Delete old deployment if exists:
+  kubectl delete namespace sop-app --ignore-not-found
+
+  # Wait for it to be deleted:
+  kubectl get namespace sop-app
+
+  # Apply fresh deployment:
+  kubectl apply -f sop-deployment.yml
+  kubectl apply -f sop-service.yml
+
+  # Watch pods come up:
+  kubectl get pods -n sop-app -w
+
+Wait until you see both pods Running:
+  ollama-xxx          1/1   Running
+  sop-assistant-xxx   1/1   Running
+
+
+================================================================
+STEP 6 — PULL AI MODELS INTO OLLAMA POD
+================================================================
+
+Get the Ollama pod name:
+
+  kubectl get pods -n sop-app
+
+Pull both models (only needed on first deployment):
+
+  kubectl exec -it -n sop-app <ollama-pod-name> -- ollama pull llama3.2:1b
+  kubectl exec -it -n sop-app <ollama-pod-name> -- ollama pull nomic-embed-text
+
+Verify both are downloaded:
+
+  kubectl exec -it -n sop-app <ollama-pod-name> -- ollama list
+
+Expected output:
+  NAME                      SIZE
+  llama3.2:1b               1.3 GB
+  nomic-embed-text:latest   274 MB
+
+
+================================================================
+STEP 7 — RUN INGESTION
+================================================================
+
+Get the sop-assistant pod name:
+
+  kubectl get pods -n sop-app
+
+Run ingestion:
+
+  kubectl exec -it -n sop-app <sop-assistant-pod-name> -- python ingest.py
+
+You will see progress:
+  Using Ollama at: http://ollama-service:11434
+  Cleared existing index
+  Loaded X pages from SOP documents
+  Created X searchable chunks
+  Processing 1 chunks in batches of 5...
+  Batch 1/X...
+  Batch 2/X...
+  Done — X chunks saved to ./chroma_db
+
+NOTE: Ingestion is slow on CPU. Expect 5-10 minutes per 20 pages.
+NOTE: chroma_db is stored on worker node at /tmp/chroma-data
+NOTE: Pod restarts will NOT lose the index — it is persisted on disk
+
+
+================================================================
+STEP 8 — TEST THE APPLICATION
+================================================================
+
+Open browser at:
+
+  http://10.15.10.154:30001
+
+Ask test questions:
+  What are AWS analytics services?
+  What is EC2?
+  What is S3?
+
+You should get answers with source file names shown below.
+
+
+================================================================
+STEP 9 — UPDATING SOPs IN FUTURE
+================================================================
+
+To add or update SOP documents:
+
+  # Copy new PDF to worker node:
+  scp "C:\new-sop.pdf" cloudubuntu2admin@10.15.10.154:/tmp/sop-docs/
+
+  # Run ingestion again in the pod:
+  kubectl exec -it -n sop-app <sop-assistant-pod-name> -- python ingest.py
+
+That is it. No rebuild, no redeploy needed.
+
+
+================================================================
+STEP 10 — USEFUL COMMANDS
+================================================================
+
+Check pods:
+  kubectl get pods -n sop-app
+
+Check logs:
+  kubectl logs -n sop-app <sop-assistant-pod-name>
+  kubectl logs -n sop-app <ollama-pod-name>
+
+Restart app (after pushing new image):
+  kubectl rollout restart deployment sop-assistant -n sop-app
+
+Check services:
+  kubectl get svc -n sop-app
+
+Check chroma_db is populated:
+  kubectl exec -it -n sop-app <sop-pod-name> -- ls -lh /app/chroma_db/
+
+Test Ollama connection from app pod:
+  kubectl exec -it -n sop-app <sop-pod-name> -- python -c "import urllib.request; print(urllib.request.urlopen('http://ollama-service:11434').read().decode())"
+
+Delete everything and start fresh:
+  kubectl delete namespace sop-app
+
+
+================================================================
+LOCAL DEVELOPMENT (on your Windows laptop)
+================================================================
+
+To test locally using Docker Compose:
+
+  # Start all services:
+  docker compose up -d
+
+  # Pull models into local Ollama:
+  docker exec -it ollama ollama pull llama3.2:1b
+  docker exec -it ollama ollama pull nomic-embed-text
+
+  # Run ingestion:
+  docker exec -it sop-assistant python ingest.py
+
+  # Open browser:
+  http://localhost:8000
+
+  # Stop:
+  docker compose down
